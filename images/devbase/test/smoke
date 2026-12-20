@@ -77,6 +77,27 @@ in_dev "$ID-a" 'jq -e ".attribution.commit == \"\"" ~/.claude/settings.json' > /
 in_dev "$ID-a" 'sudo -n true' || fail "sudo should work in the supervised tier"
 ok "start, UID, venv, persistence, settings"
 
+echo "== default skills"
+for d in '~/.claude/skills' '~/.agents/skills'; do
+    in_dev "$ID-a" "test -f $d/excalidraw-diagrams/SKILL.md && test -f $d/excalidraw-diagrams/.devbase-skill" \
+        || fail "excalidraw-diagrams not installed in $d"
+done
+in_dev "$ID-a" '
+    echo "{\"elements\":[{\"id\":\"a\",\"type\":\"rectangle\",\"x\":0,\"y\":0,\"width\":120,\"height\":60,\"label\":\"A\"}]}" > /tmp/d.json
+    ~/.agents/skills/excalidraw-diagrams/scripts/diagram pack /tmp/d.json /tmp/d.excalidraw.svg 2> /dev/null
+    ~/.agents/skills/excalidraw-diagrams/scripts/diagram preview /tmp/d.excalidraw.svg /tmp/d.png 2> /dev/null
+    test -s /tmp/d.png' || fail "diagram script does not run"
+# The user's own copy is kept; an outdated or dropped managed copy is not.
+in_dev "$ID-a" '
+    s=~/.claude/skills/excalidraw-diagrams
+    rm $s/.devbase-skill && echo mine > $s/SKILL.md
+    a=~/.agents/skills/excalidraw-diagrams; echo stale > $a/SKILL.md
+    mkdir -p ~/.agents/skills/gone && touch ~/.agents/skills/gone/.devbase-skill
+    dev-init > /dev/null
+    test "$(cat $s/SKILL.md)" = mine && cmp -s $a/SKILL.md /usr/local/share/devbase/skills/excalidraw-diagrams/SKILL.md && ! test -e ~/.agents/skills/gone' \
+    || fail "default skills not refreshed, or the user's own copy overwritten"
+ok "default skills installed for Claude and Codex"
+
 # Seed history and per-project settings for the current path.
 in_dev "$ID-a" '
     d=~/.claude/projects/-workspaces-app && mkdir -p $d && echo session > $d/s.jsonl

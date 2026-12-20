@@ -68,7 +68,8 @@ are intentional.
 ## Workflow
 
 1. `unpack` the diagram into the scratchpad.
-2. Edit the JSON. Use a short Python script for anything beyond a value or two.
+2. Edit the JSON. Use a short Python or Node script for anything beyond a value
+   or two.
 3. `pack` it back over the `.excalidraw.svg`. Read the notes and warnings.
 4. `preview` it and **look at the PNG** (Read it) before calling it done. Check
    for crowding, unbalanced spacing and arrows crossing boxes; the warnings do

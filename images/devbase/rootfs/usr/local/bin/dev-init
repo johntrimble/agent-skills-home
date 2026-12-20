@@ -190,6 +190,45 @@ hindsight() {
     echo "$want" > "$stamp"
 }
 
+# Copy the image's default skills into Claude's and Codex's user skills
+# directories. Both are on the persist volume, so they can't come from the
+# image directly. A copy made here carries a marker file and is refreshed when
+# the image's version differs, and removed when the image drops the skill. A
+# skill of the same name without the marker is the user's own: left alone.
+SKILLS_SRC=/usr/local/share/devbase/skills
+SKILL_MARKER=.devbase-skill
+default_skills() {
+    [ "${DEVBASE_SKILLS:-1}" != 0 ] || return 0
+    [ -d "$SKILLS_SRC" ] || return 0
+    local dir src dst name rc=0
+    for dir in "$CLAUDE_DIR/skills" "$HOME/.agents/skills"; do
+        mkdir -p "$dir" || return 1
+        for dst in "$dir"/*/; do
+            dst=${dst%/}
+            [ -f "$dst/$SKILL_MARKER" ] && [ ! -d "$SKILLS_SRC/$(basename "$dst")" ] \
+                && rm -rf "$dst" && echo "removed skill $dst"
+        done
+        for src in "$SKILLS_SRC"/*/; do
+            src=${src%/}
+            name=$(basename "$src")
+            dst=$dir/$name
+            if [ -e "$dst" ] && [ ! -f "$dst/$SKILL_MARKER" ]; then
+                echo "skill $dst is not from the image; leaving it"
+                continue
+            fi
+            diff -rq -x "$SKILL_MARKER" "$src" "$dst" > /dev/null 2>&1 && continue
+            rm -rf "$dst.devbase-tmp" \
+                && cp -a "$src" "$dst.devbase-tmp" \
+                && touch "$dst.devbase-tmp/$SKILL_MARKER" \
+                && rm -rf "$dst" \
+                && mv "$dst.devbase-tmp" "$dst" \
+                && echo "installed skill $dst" \
+                || rc=1
+        done
+    done
+    return $rc
+}
+
 # Bring the venv in line with the project's lockfile. The image's venv was
 # built from the lockfile at build time; this catches later edits and
 # installs the project itself.
@@ -209,6 +248,7 @@ if step "user check" check_user; then
     step "Claude settings" claude_settings
     step "Claude additional directories" additional_dirs
     step "Hindsight" hindsight
+    step "default skills" default_skills
 fi
 step "uv sync" uv_sync
 

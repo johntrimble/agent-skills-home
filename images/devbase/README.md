@@ -22,6 +22,12 @@ Ubuntu 24.04; user `vscode` (UID 1000, passwordless sudo); Claude Code (native
 install, in `~/.local`), Codex, Hindsight, Node, npm, uv, gh, fj, git,
 build-essential, ripgrep, fd, fzf, bat, jq, editors.
 
+Default agent skills, from the published
+[agent-skills](https://github.com/johntrimble/agent-skills) repo at build time
+(`excalidraw-diagrams`; build args `DEFAULT_SKILLS` and `AGENT_SKILLS_REF`).
+They sit in `/usr/local/share/devbase/skills`; dev-init installs them for
+Claude and Codex.
+
 Python comes from uv, not apt: `UV_PROJECT_ENVIRONMENT=/opt/venv`,
 interpreters in `/opt/python` (`UV_PYTHON_PREFERENCE=only-managed`), both owned
 by the user. `/opt/venv/bin` is first on `PATH`.
@@ -68,7 +74,12 @@ Steps, each idempotent:
 5. Add other directories under `/workspaces` to Claude's
    `permissions.additionalDirectories`, removing ones it added that are gone.
 6. Wire Hindsight, if `HINDSIGHT_SERVER_MODE` or `HINDSIGHT_API_TOKEN` is set.
-7. `uv sync`, if the workspace has a `pyproject.toml` and it, `uv.lock` or
+7. Copy the image's default skills into `~/.claude/skills` and
+   `~/.agents/skills` (Codex). Copies it made carry a `.devbase-skill` marker:
+   they are refreshed when the image's version changes and removed when the
+   image drops the skill. A skill of the same name without the marker is the
+   user's own and is left alone.
+8. `uv sync`, if the workspace has a `pyproject.toml` and it, `uv.lock` or
    `.python-version` changed since the last sync.
 
 | Variable | Default | |
@@ -77,6 +88,7 @@ Steps, each idempotent:
 | `DEVBASE_PERSIST_EXTRA` | | More `$HOME`-relative directories to persist, space-separated (e.g. `.config/gcloud .azure`) |
 | `DEVBASE_CLAUDE_SETTINGS` | `{}` | JSON merged under the user's Claude settings |
 | `DEVBASE_HINDSIGHT_HARNESSES` | `claude-code codex` | Agents to wire Hindsight into |
+| `DEVBASE_SKILLS` | `1` | `0` to skip installing default skills (existing copies stay) |
 | `DEVBASE_UV_SYNC` | `1` | `0` to skip `uv sync` |
 | `DEVBASE_TIER` | `supervised` | Set by the tier overlays; informational |
 
@@ -95,5 +107,6 @@ images/devbase/test/smoke devbase:dev
 ```
 
 The smoke test builds a project from the templates and checks start-up,
-persistence, rename and copy handling, extra mounts, and the autonomous tier.
+persistence, rename and copy handling, default skills, extra mounts, and the
+autonomous tier.
 CI runs it before every push to GHCR.

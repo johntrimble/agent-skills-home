@@ -32,6 +32,18 @@ RUN case "$TARGETARCH" in \
     && echo "${sha256}  /tmp/fj.tar.gz" | sha256sum -c - \
     && tar -xzf /tmp/fj.tar.gz -C /usr/local/bin fj
 
+# Default agent skills, from the published agent-skills repo. ADD of a git
+# ref resolves it to a commit on every build, so a new commit busts the cache.
+FROM ubuntu:${UBUNTU_VERSION} AS skills
+ARG AGENT_SKILLS_REF=main
+ARG DEFAULT_SKILLS="excalidraw-diagrams"
+ADD https://github.com/johntrimble/agent-skills.git#${AGENT_SKILLS_REF}:skills /src
+RUN mkdir /skills \
+    && for s in $DEFAULT_SKILLS; do \
+         test -f "/src/$s/SKILL.md" || { echo "no skill $s in agent-skills" >&2; exit 1; }; \
+         cp -a "/src/$s" /skills/; \
+       done
+
 FROM ubuntu:${UBUNTU_VERSION}
 
 ARG DEBIAN_FRONTEND=noninteractive
@@ -84,6 +96,8 @@ RUN userdel -r ubuntu \
     && chmod 0440 "/etc/sudoers.d/$USERNAME"
 
 COPY rootfs/ /
+# dev-init installs these into each agent's user skills directory.
+COPY --from=skills /skills /usr/local/share/devbase/skills
 RUN echo '. /etc/devbase/bashrc.sh' >> /etc/bash.bashrc
 
 # Mount points for the persist and cache volumes, created here so a fresh named
