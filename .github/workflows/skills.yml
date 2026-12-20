@@ -1,0 +1,84 @@
+name: skills
+
+# Builds every skill. On main, also syncs the output into the distribution repo
+# (johntrimble/agent-skills) and pushes it, so `make sync` + a manual commit
+# there is no longer needed.
+#
+# Pushing to the other repo uses a deploy key: its private half is this repo's
+# AGENT_SKILLS_DEPLOY_KEY secret, its public half a write-enabled deploy key on
+# agent-skills.
+
+on:
+  push:
+    branches: [main]
+    paths: &paths
+      - skills/**
+      # The devcontainer skill copies these in its build.
+      - images/devbase/templates/**
+      - images/devbase/README.md
+      - scripts/build.sh
+      - Makefile
+      - .github/workflows/skills.yml
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One sync at a time, and never cancel one mid-push.
+concurrency:
+  group: skills-${{ github.event_name == 'pull_request' && github.ref || 'sync' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  SYNC: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+
+      # excalidraw-diagrams' smoke test needs Node ^20.19 or >=22.13.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: skills/*/package-lock.json
+
+      - if: env.SYNC == 'true'
+        uses: actions/checkout@v5
+        with:
+          repository: ${{ github.repository_owner }}/agent-skills
+          path: agent-skills
+          ssh-key: ${{ secrets.AGENT_SKILLS_DEPLOY_KEY }}
+
+      - name: Build${{ env.SYNC == 'true' && ' and sync' || '' }}
+        run: |
+          make ${{ env.SYNC == 'true' && 'sync' || 'build' }} 2>&1 | tee build.log
+          # A skipped smoke test only warns locally; here it is a failure.
+          if grep -q SKIPPED build.log; then
+            echo "::error::a skill's smoke test was skipped"
+            exit 1
+          fi
+
+      - name: Commit and push
+        if: env.SYNC == 'true'
+        working-directory: agent-skills
+        run: |
+          git add -A skills
+          if git diff --cached --quiet; then
+            echo "No changes to the distribution."
+            exit 0
+          fi
+          changed=$(git diff --cached --name-only skills | cut -d/ -f2 | sort -u | paste -sd, - | sed 's/,/, /g')
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -q \
+            -m "Sync $changed" \
+            -m "Built from ${{ github.repository }}@${{ github.sha }}"
+          git log -1 --stat
+          # In case agent-skills was pushed to since checkout.
+          git pull -q --rebase
+          git push

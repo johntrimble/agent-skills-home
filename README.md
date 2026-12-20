@@ -4,8 +4,11 @@ Sources for agent skills whose supporting scripts/tools need a build step.
 Built output is copied into [agent-skills](https://github.com/johntrimble/agent-skills),
 the repo that actually gets installed.
 
-`agent-skills/` is that repo, cloned in place and gitignored. Commit and push
-it separately.
+`agent-skills/` is that repo, cloned in place and gitignored. CI publishes to it:
+on every push to `main` that touches a skill, [.github/workflows/skills.yml](.github/workflows/skills.yml)
+builds all skills and commits any changed output to agent-skills. Pull requests
+are built (smoke tests included) but not published. A local `make sync` is for
+trying a build out; you don't need to commit it.
 
 ## Layout
 
@@ -56,4 +59,21 @@ make status                # git status of agent-skills/
 
 `sync` uses `rsync --delete`: this repo owns `agent-skills/skills/<name>/` for
 every skill it builds, so hand edits there are overwritten. Skills not in
-`skills/` are left alone.
+`skills/` are left alone, and so is a skill removed from `skills/`: delete it from
+agent-skills by hand.
+
+## CI publishing setup
+
+The workflow pushes to agent-skills with a deploy key. To set it up, or to
+rotate it:
+
+```
+ssh-keygen -t ed25519 -N '' -C agent-skills-home-ci -f /tmp/agent-skills-deploy
+gh repo deploy-key add /tmp/agent-skills-deploy.pub -R johntrimble/agent-skills \
+  --allow-write --title agent-skills-home-ci
+gh secret set AGENT_SKILLS_DEPLOY_KEY -R johntrimble/agent-skills-home \
+  < /tmp/agent-skills-deploy
+rm /tmp/agent-skills-deploy /tmp/agent-skills-deploy.pub
+```
+
+If agent-skills' `main` is protected, let the deploy key bypass the protection.
