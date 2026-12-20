@@ -37,6 +37,10 @@ jobs:
           cache-to: type=gha,mode=max
 
       - name: Smoke test
+        # The buildx builder set up above runs in a container and can't see
+        # devbase:test in the local image store; compose must use the daemon's.
+        env:
+          BUILDX_BUILDER: default
         run: images/devbase/test/smoke devbase:test
 
       - name: Tags

@@ -36,6 +36,14 @@ images/<name>/    container images; CI builds, tests and pushes them to GHCR
 [.github/workflows/devbase.yml](.github/workflows/devbase.yml). Its project
 templates and docs are also the source for the `devcontainer` skill.
 
+## Dev container
+
+[.devcontainer/](.devcontainer/) is built from the devbase templates at the
+infra tier: the host's Docker socket is mounted, so `docker build
+images/devbase` works inside. Agents there stay supervised (the socket is root
+on the host). `images/devbase/test/smoke` must still run on the host: it
+bind-mounts temp directories that the host daemon can't see.
+
 ## Usage
 
 ```
