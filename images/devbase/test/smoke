@@ -1,0 +1,132 @@
+#!/usr/bin/env bash
+# End-to-end test of an image built from images/devbase, through the project
+# templates: build, start, persistence, a rename and a copy of the project
+# directory, extra mounts, and the autonomous tier.
+#
+# Usage: test/smoke [IMAGE]   (default devbase:dev)
+set -euo pipefail
+
+IMAGE=${1:-devbase:dev}
+HERE=$(cd "$(dirname "$0")/.." && pwd)
+WORK=$(mktemp -d)
+ID=smoke$$
+PROJECTS=()
+
+fail() { echo "FAIL: $*" >&2; exit 1; }
+ok() { echo "ok: $*"; }
+
+cleanup() {
+    for p in "${PROJECTS[@]}"; do
+        docker compose -p "$p" down --timeout 1 > /dev/null 2>&1 || true
+    done
+    docker volume rm "$ID-persist" "$ID-cache" > /dev/null 2>&1 || true
+    rm -rf "$WORK"
+}
+trap cleanup EXIT
+
+# Run a command in a project's dev container.
+in_dev() {
+    local project=$1; shift
+    docker compose -p "$project" exec -T dev bash -lc "$*"
+}
+
+up() {
+    local dir=$1 project=$2; shift 2
+    PROJECTS+=("$project")
+    "$dir/.devcontainer/host-init"
+    (cd "$dir/.devcontainer" && docker compose -p "$project" -f compose.yaml -f compose.local.yaml "$@" up -d --build --quiet-pull > "$WORK/$project.log" 2>&1) \
+        || { cat "$WORK/$project.log"; fail "compose up ($project)"; }
+    in_dev "$project" dev-init --wait > /dev/null \
+        || { in_dev "$project" cat /tmp/devbase/log; fail "dev-init reported problems ($project)"; }
+}
+
+down() { docker compose -p "$1" down --timeout 1 > /dev/null 2>&1; }
+
+echo "== tools"
+docker run --rm --entrypoint bash "$IMAGE" -c '
+    set -e
+    for c in claude codex node npm uv gh fj git rg fd bat jq; do
+        command -v $c > /dev/null || { echo "missing: $c"; exit 1; }
+    done
+    claude --version && codex --version && uv --version && gh --version | head -1
+    hindsight-coding-agents > /dev/null
+    sudo -n true'
+ok "tools present"
+
+echo "== project from templates"
+proj=$WORK/app
+mkdir -p "$proj"
+cp -a "$HERE/templates/devcontainer" "$proj/.devcontainer"
+sed -i "s|^FROM .*|FROM $IMAGE|" "$proj/.devcontainer/Dockerfile"
+sed -i "s|name: PROJECT-|name: $ID-|" "$proj/.devcontainer/compose.yaml"
+cat > "$proj/pyproject.toml" << 'EOF'
+[project]
+name = "app"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = []
+EOF
+echo 3.12 > "$proj/.python-version"
+
+up "$proj" "$ID-a"
+[ "$(in_dev "$ID-a" id -u)" = "$(id -u)" ] || fail "container UID differs from host"
+in_dev "$ID-a" 'test "$(readlink ~/.claude)" = ~/.persist/home/.claude' || fail "~/.claude not on the persist volume"
+in_dev "$ID-a" 'python -c "import sys; assert sys.prefix == \"/opt/venv\", sys.prefix"' || fail "python is not the project venv"
+in_dev "$ID-a" 'test -f /opt/venv/.devbase-sync' || fail "uv sync stamp missing"
+in_dev "$ID-a" 'jq -e ".attribution.commit == \"\"" ~/.claude/settings.json' > /dev/null || fail "Claude defaults not applied"
+in_dev "$ID-a" 'sudo -n true' || fail "sudo should work in the supervised tier"
+ok "start, UID, venv, persistence, settings"
+
+# Seed history and per-project settings for the current path.
+in_dev "$ID-a" '
+    d=~/.claude/projects/-workspaces-app && mkdir -p $d && echo session > $d/s.jsonl
+    f=~/.claude/.claude.json; [ -s $f ] || echo "{}" > $f
+    jq ".projects[\"/workspaces/app\"] = {hasTrustDialogAccepted: true}" $f > /tmp/j && cat /tmp/j > $f
+    echo "echo persisted" >> $HISTFILE'
+down "$ID-a"
+
+echo "== rename"
+mv "$proj" "$WORK/renamed"
+proj=$WORK/renamed
+up "$proj" "$ID-a"
+in_dev "$ID-a" 'test -f ~/.claude/projects/-workspaces-renamed/s.jsonl' || fail "history did not follow the rename"
+in_dev "$ID-a" 'test -L ~/.claude/projects/-workspaces-app' || fail "no forwarder at the old name"
+in_dev "$ID-a" 'jq -e ".projects[\"/workspaces/renamed\"].hasTrustDialogAccepted" ~/.claude/.claude.json' > /dev/null \
+    || fail ".claude.json project entry not copied"
+in_dev "$ID-a" 'grep -q "echo persisted" $HISTFILE' || fail "bash history not persisted"
+ok "history follows a rename"
+down "$ID-a"
+
+echo "== copy"
+cp -a "$proj" "$WORK/copy"
+up "$WORK/copy" "$ID-b"
+in_dev "$ID-b" 'test -d ~/.claude/projects/-workspaces-renamed && ! test -L ~/.claude/projects/-workspaces-renamed' \
+    || fail "a copy took the original's history"
+ok "a copy leaves history alone"
+down "$ID-b"
+
+echo "== extra mounts"
+mkdir -p "$WORK/other"
+echo secret > "$WORK/other/.env"
+sed -e "s|../../other-project|$WORK/other|" -e "s|other-project|other|g" \
+    "$proj/.devcontainer/compose.local.yaml.example" > "$proj/.devcontainer/compose.local.yaml"
+up "$proj" "$ID-a"
+in_dev "$ID-a" 'jq -e ".permissions.additionalDirectories == [\"/workspaces/other\"]" ~/.claude/settings.json' > /dev/null \
+    || fail "extra mount not added to additionalDirectories"
+in_dev "$ID-a" '! test -s /workspaces/other/.env' || fail ".env of the extra mount is visible"
+in_dev "$ID-a" '! touch /workspaces/other/x 2> /dev/null' || fail "extra mount is writable"
+down "$ID-a"
+printf 'services:\n  dev: {}\n' > "$proj/.devcontainer/compose.local.yaml"
+up "$proj" "$ID-a"
+in_dev "$ID-a" 'jq -e ".permissions.additionalDirectories == null" ~/.claude/settings.json' > /dev/null \
+    || fail "stale additional directory not removed"
+ok "extra mounts are read-only, masked, and tracked"
+down "$ID-a"
+
+echo "== autonomous tier"
+up "$proj" "$ID-a" -f tier-autonomous.yaml
+in_dev "$ID-a" '! sudo -n true 2> /dev/null' || fail "sudo works in the autonomous tier"
+[ "$(in_dev "$ID-a" 'echo $DEVBASE_TIER')" = autonomous ] || fail "tier not set"
+ok "autonomous tier blocks privilege escalation"
+
+echo "PASS"

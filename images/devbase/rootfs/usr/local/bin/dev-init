@@ -1,0 +1,216 @@
+#!/usr/bin/env bash
+# Per-container setup, run by devbase-entrypoint on every start, as the
+# container user. Idempotent and quick when nothing changed. A failing step is
+# recorded in /tmp/devbase/status, shown by interactive shells and by
+# `dev-init --wait` (VS Code's postStartCommand), and the rest still run.
+#
+# Usage: dev-init            run all steps
+#        dev-init --wait     wait for the run started by the entrypoint; exit 1
+#                            if any step reported a problem
+set -uo pipefail
+
+RUN_DIR=/tmp/devbase
+PERSIST=${DEVBASE_PERSIST_DIR:-$HOME/.persist}
+STATE=$PERSIST/devbase
+WORKSPACE=${DEVBASE_WORKSPACE:-$PWD}
+CLAUDE_DIR=${CLAUDE_CONFIG_DIR:-$HOME/.claude}
+
+# Directories (never files: tools that save atomically replace a symlinked
+# file with a regular one) under $HOME that live on the persist volume.
+PERSISTED=(.claude .codex .hindsight .agents .config/gh .local/share/forgejo-cli)
+read -r -a EXTRA <<< "${DEVBASE_PERSIST_EXTRA:-}"
+PERSISTED+=("${EXTRA[@]}")
+
+if [ "${1:-}" = --wait ]; then
+    for _ in $(seq 600); do
+        [ -e "$RUN_DIR/done" ] && break
+        sleep 1
+    done
+    [ -e "$RUN_DIR/done" ] || { echo "devbase: dev-init still running after 10 minutes; see $RUN_DIR/log" >&2; exit 1; }
+    if [ -s "$RUN_DIR/status" ]; then
+        sed 's/^/devbase: /' "$RUN_DIR/status" >&2
+        echo "devbase: details in $RUN_DIR/log" >&2
+        exit 1
+    fi
+    echo "devbase: ready"
+    exit 0
+fi
+
+mkdir -p "$RUN_DIR"
+rm -f "$RUN_DIR/done"
+: > "$RUN_DIR/status"
+exec > >(tee -a "$RUN_DIR/log") 2>&1
+echo "== dev-init $(date -Is) workspace=$WORKSPACE tier=${DEVBASE_TIER:-}"
+
+problem() { echo "$*" | tee -a "$RUN_DIR/status"; }
+
+step() {
+    local name=$1; shift
+    "$@" || problem "$name failed (exit $?)"
+}
+
+# Write to a file in place, keeping its inode (and any symlink to it).
+rewrite() {
+    local file=$1 tmp; shift
+    tmp=$(mktemp) || return 1
+    "$@" > "$tmp" && cat "$tmp" > "$file"
+    local rc=$?
+    rm -f "$tmp"
+    return $rc
+}
+
+check_user() {
+    if [ ! -w "$HOME" ]; then
+        problem "home is not writable: container runs as UID $(id -u), image user is $(stat -c %u "$HOME"). Rebuild with the host's UID (MY_UID in .devcontainer/.env)."
+        return 1
+    fi
+    if ! mountpoint -q "$PERSIST"; then
+        problem "$PERSIST is not a volume: agent state and history will be lost when the container is recreated."
+    fi
+    mkdir -p "$STATE"
+}
+
+# Point each persisted directory in $HOME at its copy on the volume. On the
+# first run the image's copy (if any) seeds the volume; after that the
+# volume's copy wins and the image's is discarded.
+link_persisted() {
+    local rel src dst
+    for rel in "${PERSISTED[@]}"; do
+        src=$HOME/$rel
+        dst=$PERSIST/home/$rel
+        [ -L "$src" ] && [ "$(readlink "$src")" = "$dst" ] && continue
+        mkdir -p "$(dirname "$dst")" "$(dirname "$src")"
+        if [ -L "$src" ]; then
+            rm "$src"
+        elif [ -e "$src" ]; then
+            if [ -e "$dst" ]; then rm -rf "$src"; else mv "$src" "$dst"; fi
+        fi
+        mkdir -p "$dst"
+        ln -s "$dst" "$src"
+    done
+}
+
+# Claude's per-project directory name for a path.
+claude_key() { printf '%s' "$1" | sed 's/[^A-Za-z0-9]/-/g'; }
+
+# Claude keys history (and per-project settings in .claude.json) by path, so
+# renaming the project directory on the host hides its history. A rename keeps
+# the directory's inode while a copy gets a new one, so the volume records
+# which path each inode was last mounted at, and history follows an inode to
+# its new path. The old name becomes a symlink, so renaming back still works.
+migrate_claude_history() {
+    local id record old
+    id=$(stat -c '%d-%i' "$WORKSPACE") || return 1
+    record=$STATE/workspaces/$id
+    mkdir -p "$STATE/workspaces"
+    if [ -f "$record" ]; then
+        old=$(cat "$record")
+        if [ "$old" != "$WORKSPACE" ]; then
+            echo "workspace moved: $old -> $WORKSPACE"
+            move_claude_project "$old" "$WORKSPACE" || return 1
+        fi
+    fi
+    printf '%s\n' "$WORKSPACE" > "$record"
+}
+
+move_claude_project() {
+    local old=$1 new=$2 projects=$CLAUDE_DIR/projects
+    local from=$projects/$(claude_key "$old") to=$projects/$(claude_key "$new")
+    # A symlink at the new name is the forwarder left by an earlier rename.
+    [ -L "$to" ] && rm "$to"
+    if [ -d "$from" ] && [ ! -L "$from" ]; then
+        if [ -e "$to" ]; then
+            problem "Claude history exists for both $old and $new; not merging. Move $from into $to by hand if you want it."
+        else
+            # Keys start with "-": keep ln from reading one as an option.
+            mv -- "$from" "$to" && ln -s -- "$(basename -- "$to")" "$from"
+            echo "moved Claude history to $to"
+        fi
+    fi
+    local json=$CLAUDE_DIR/.claude.json
+    if [ -f "$json" ]; then
+        rewrite "$json" jq --arg o "$old" --arg n "$new" \
+            'if (.projects[$o] != null) and (.projects[$n] == null)
+             then .projects[$n] = .projects[$o] else . end' "$json"
+    fi
+}
+
+# Image defaults (/etc/devbase/claude-settings.json, then $DEVBASE_CLAUDE_SETTINGS)
+# under the user's settings: the user's own choices win.
+claude_settings() {
+    local settings=$CLAUDE_DIR/settings.json
+    mkdir -p "$CLAUDE_DIR"
+    [ -s "$settings" ] || echo '{}' > "$settings"
+    rewrite "$settings" jq -s --argjson extra "${DEVBASE_CLAUDE_SETTINGS:-{\}}" \
+        '(.[0] * $extra * .[1]) | del(.includeCoAuthoredBy)' \
+        /etc/devbase/claude-settings.json "$settings"
+}
+
+# Other projects mounted under /workspaces become Claude additional
+# directories. Entries this step added earlier are removed once their mount is
+# gone; entries added by hand are left alone.
+additional_dirs() {
+    case "$WORKSPACE" in /workspaces/*) ;; *) return 0 ;; esac
+    local settings=$CLAUDE_DIR/settings.json managed=$STATE/additional-dirs.json current
+    current=$(find /workspaces -mindepth 1 -maxdepth 1 -type d ! -path "$WORKSPACE" | sort | jq -R . | jq -sc .)
+    [ -s "$managed" ] || echo '[]' > "$managed"
+    rewrite "$settings" jq --argjson cur "$current" --slurpfile prev "$managed" '
+        .permissions.additionalDirectories =
+            ((((.permissions.additionalDirectories // []) - $prev[0]) + $cur) | unique)
+        | if .permissions.additionalDirectories == [] then del(.permissions.additionalDirectories) else . end
+        | if .permissions == {} then del(.permissions) else . end' "$settings" \
+        && echo "$current" > "$managed"
+}
+
+# Wire Hindsight memory into the agents, when the environment configures it.
+# Its installer writes into the persisted ~/.hindsight and agent configs, so it
+# re-runs only when the package version or harness list changes, or its hooks
+# went missing.
+hindsight() {
+    command -v hindsight-coding-agents > /dev/null || return 0
+    local mode=${HINDSIGHT_SERVER_MODE:-}
+    [ -n "$mode" ] || [ -n "${HINDSIGHT_API_TOKEN:-}" ] || return 0
+    case "${mode:-cloud}" in
+        self-hosted) [ -n "${HINDSIGHT_API_URL:-}" ] || { problem "hindsight: HINDSIGHT_SERVER_MODE=self-hosted but HINDSIGHT_API_URL is not set"; return 0; } ;;
+        cloud) [ -n "${HINDSIGHT_API_TOKEN:-}" ] || { problem "hindsight: cloud mode needs HINDSIGHT_API_TOKEN"; return 0; } ;;
+        daemon) ;;
+        *) problem "hindsight: unknown HINDSIGHT_SERVER_MODE '$mode'"; return 0 ;;
+    esac
+    local harnesses stamp want
+    read -r -a harnesses <<< "${DEVBASE_HINDSIGHT_HARNESSES:-claude-code codex}"
+    stamp=$STATE/hindsight
+    want="${DEVBASE_HINDSIGHT_VERSION:-} ${harnesses[*]}"
+    if [ "$(cat "$stamp" 2> /dev/null)" = "$want" ] \
+        && grep -q hindsight "$CLAUDE_DIR/settings.json" 2> /dev/null; then
+        return 0
+    fi
+    # stdin closed so the installer skips its interactive wizard. No --server
+    # etc.: those write a config file that would override the environment.
+    hindsight-coding-agents install "${harnesses[@]}" < /dev/null || return 1
+    echo "$want" > "$stamp"
+}
+
+# Bring the venv in line with the project's lockfile. The image's venv was
+# built from the lockfile at build time; this catches later edits and
+# installs the project itself.
+uv_sync() {
+    [ "${DEVBASE_UV_SYNC:-1}" != 0 ] || return 0
+    [ -f "$WORKSPACE/pyproject.toml" ] || return 0
+    local hash stamp=${UV_PROJECT_ENVIRONMENT:-$WORKSPACE/.venv}/.devbase-sync
+    hash=$(cd "$WORKSPACE" && cat pyproject.toml uv.lock .python-version 2> /dev/null | sha256sum)
+    [ "$(cat "$stamp" 2> /dev/null)" = "$hash" ] && return 0
+    (cd "$WORKSPACE" && uv sync) || return 1
+    echo "$hash" > "$stamp"
+}
+
+if step "user check" check_user; then
+    step "persisted directories" link_persisted
+    step "Claude history migration" migrate_claude_history
+    step "Claude settings" claude_settings
+    step "Claude additional directories" additional_dirs
+    step "Hindsight" hindsight
+fi
+step "uv sync" uv_sync
+
+touch "$RUN_DIR/done"
+echo "== dev-init done"

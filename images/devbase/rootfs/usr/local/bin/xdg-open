@@ -1,0 +1,9 @@
+#!/bin/sh
+set -eu
+
+if [ -z "${BROWSER:-}" ]; then
+    echo "xdg-open: BROWSER is not configured" >&2
+    exit 1
+fi
+
+exec "$BROWSER" "$@"

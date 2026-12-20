@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# Called by scripts/build.sh with OUT_DIR set. Produces OUT_DIR/scripts/:
+# diagram.mjs (bundle), resvg.wasm, fonts/*.ttf.
+set -euo pipefail
+npm ci --no-audit --no-fund --loglevel=error
+node build.mjs "$OUT_DIR/scripts"

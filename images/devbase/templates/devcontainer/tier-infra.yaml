@@ -1,0 +1,12 @@
+# Infra tier: the host's Docker daemon, for projects that build and run
+# images. Access to the socket is root on the host, so agents here stay
+# supervised. The base image has no Docker CLI; uncomment the Docker CLI
+# block in the project Dockerfile (Docker's apt repo, not Ubuntu's docker.io).
+services:
+  dev:
+    group_add:
+      - "${DOCKER_GID:-999}"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    environment:
+      DEVBASE_TIER: infra

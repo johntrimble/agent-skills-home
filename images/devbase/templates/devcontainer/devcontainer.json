@@ -1,0 +1,28 @@
+{
+  "name": "PROJECT",
+  // Add the tier file before compose.local.yaml: tier-autonomous.yaml or
+  // tier-infra.yaml. None means supervised.
+  "dockerComposeFile": ["compose.yaml", "compose.local.yaml"],
+  "service": "dev",
+  "workspaceFolder": "/workspaces/${localWorkspaceFolderBasename}",
+  "initializeCommand": ".devcontainer/host-init",
+  // The entrypoint runs dev-init; this waits for it, so extensions start
+  // after the venv is synced, and surfaces any problem it reported.
+  "postStartCommand": "dev-init --wait",
+  "waitFor": "postStartCommand",
+  // The compose file and devbase-set-uid already match the host UID.
+  "updateRemoteUserUID": false,
+  // Autonomous tier only: no host SSH agent or git credentials. Give the repo
+  // its own identity instead (git config user.name / user.email).
+  // "remoteEnv": {
+  //   "SSH_AUTH_SOCK": "",
+  //   "GIT_CONFIG_NOSYSTEM": "1",
+  //   "GIT_CONFIG_GLOBAL": "/dev/null"
+  // },
+  "customizations": {
+    "vscode": {
+      "extensions": ["anthropic.claude-code", "openai.chatgpt"],
+      "settings": {}
+    }
+  }
+}

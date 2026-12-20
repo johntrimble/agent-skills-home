@@ -1,0 +1,51 @@
+# agent-skills-home
+
+Sources for agent skills whose supporting scripts/tools need a build step.
+Built output is copied into [agent-skills](https://github.com/johntrimble/agent-skills),
+the repo that actually gets installed.
+
+`agent-skills/` is that repo, cloned in place and gitignored. Commit and push
+it separately.
+
+## Layout
+
+```
+skills/<name>/
+  skill/      copied verbatim: SKILL.md, references, static files
+  build       optional executable, any language; writes outputs into $OUT_DIR
+  ...         sources, package.json, tests — never shipped
+```
+
+`build` runs with cwd = `skills/<name>/`, and `OUT_DIR` (the staged skill dir,
+already holding `skill/`'s contents) and `SKILL_NAME` set. It decides where its
+outputs land, e.g. `$OUT_DIR/scripts/tool.js`.
+
+Each skill's own `README.md` documents its build: what it produces, any
+patches to dependencies, and how to fix them when an upgrade breaks them.
+
+Skills with no build step don't belong here — edit them directly in `agent-skills/`.
+
+## Images
+
+```
+images/<name>/    container images; CI builds, tests and pushes them to GHCR
+```
+
+[images/devbase](images/devbase/) is the base dev container image
+(`ghcr.io/johntrimble/devbase`), published by
+[.github/workflows/devbase.yml](.github/workflows/devbase.yml). Its project
+templates and docs are also the source for the `devcontainer` skill.
+
+## Usage
+
+```
+make clone                 # clone agent-skills/ if missing
+make build                 # stage all skills into dist/
+make sync                  # build, then mirror into agent-skills/skills/
+make sync SKILLS="foo bar" # just these
+make status                # git status of agent-skills/
+```
+
+`sync` uses `rsync --delete`: this repo owns `agent-skills/skills/<name>/` for
+every skill it builds, so hand edits there are overwritten. Skills not in
+`skills/` are left alone.

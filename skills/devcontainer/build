@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# Called by scripts/build.sh with OUT_DIR set. Copies the project templates and
+# image docs from images/devbase, their single source, into the skill.
+set -euo pipefail
+
+image=../../images/devbase
+mkdir -p "$OUT_DIR/templates" "$OUT_DIR/references"
+cp -a "$image/templates/devcontainer" "$OUT_DIR/templates/"
+
+# The README's links are relative to images/devbase.
+sed -e 's|](templates/devcontainer/)|](../templates/devcontainer/)|g' \
+    -e 's|\[VERSION\](VERSION)|`VERSION` (in images/devbase)|g' \
+    "$image/README.md" > "$OUT_DIR/references/devbase-image.md"

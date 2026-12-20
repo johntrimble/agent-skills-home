@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# Host-side setup before the container starts: records the host user and
+# project name in .devcontainer/.env, and stubs compose.local.yaml (which
+# devcontainer.json lists, so it must exist). VS Code runs this as
+# initializeCommand. Safe to re-run; other keys in .env are left alone.
+set -euo pipefail
+
+dir=$(cd "$(dirname "$0")" && pwd)
+env=$dir/.env
+project=$(basename "$(dirname "$dir")")
+
+set_var() {
+    touch "$env"
+    if grep -q "^$1=" "$env"; then
+        sed -i.bak "s|^$1=.*|$1=$2|" "$env" && rm -f "$env.bak"
+    else
+        echo "$1=$2" >> "$env"
+    fi
+}
+
+set_var MY_UID "$(id -u)"
+set_var MY_GID "$(id -g)"
+set_var DEVBASE_PROJECT "$project"
+if [ -S /var/run/docker.sock ]; then
+    set_var DOCKER_GID "$(stat -c %g /var/run/docker.sock 2> /dev/null || stat -f %g /var/run/docker.sock)"
+fi
+
+[ -f "$dir/compose.local.yaml" ] || printf 'services:\n  dev: {}\n' > "$dir/compose.local.yaml"

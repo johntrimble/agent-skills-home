@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# Edit Excalidraw diagrams (*.excalidraw.svg with the scene embedded) from the
+# command line. Needs only Node.js ^20.19 or >=22.13; diagram.mjs is a bundle
+# of the script and its npm packages. See ../SKILL.md for the workflow.
+#
+#   diagram unpack  <in.excalidraw.svg> [out.excalidraw]
+#   diagram pack    <in.excalidraw> <out.excalidraw.svg | out.excalidraw>
+#   diagram check   <in.excalidraw.svg | in.excalidraw>
+#   diagram preview <in.excalidraw.svg | in.excalidraw> <out.png> [--scale N]
+#
+# Set DIAGRAM_NODE to use a node binary that is not on PATH.
+set -euo pipefail
+
+die() { echo "diagram: $*" >&2; exit 1; }
+
+here="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
+node="${DIAGRAM_NODE:-node}"
+
+command -v "$node" >/dev/null 2>&1 \
+  || die "Node.js not found. Install Node ^20.19 or >=22.13 (or set DIAGRAM_NODE)."
+version="$("$node" -p 'process.versions.node')"
+IFS=. read -r major minor _ <<<"$version"
+if ! { [ "$major" -ge 23 ] || { [ "$major" -eq 22 ] && [ "$minor" -ge 13 ]; } \
+       || { [ "$major" -eq 20 ] && [ "$minor" -ge 19 ]; }; }; then
+  die "Node $version is too old; need ^20.19 or >=22.13."
+fi
+
+exec "$node" "$here/diagram.mjs" "$@"

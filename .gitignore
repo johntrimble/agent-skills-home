@@ -1,0 +1,10 @@
+# Distribution repo, cloned separately (make clone)
+/agent-skills/
+
+# Build staging
+/dist/
+
+# Per-skill build artifacts
+node_modules/
+__pycache__/
+.venv/

@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# Runs dev-init on every container start, however the container was started
+# (VS Code, devcontainer CLI, plain `docker compose`). dev-init never stops the
+# container from starting: a failed start can't be attached to or debugged.
+/usr/local/bin/dev-init || echo "devbase: dev-init exited with status $?" >&2
+
+[ $# -gt 0 ] || set -- sleep infinity
+exec "$@"

@@ -1,0 +1,20 @@
+# Copy to compose.local.yaml (gitignored) to mount other projects for this
+# machine, then recreate the container. dev-init adds each one to Claude's
+# additional directories.
+#
+# Long syntax so a renamed or missing source is an error rather than an empty
+# root-owned directory. Read-only unless you need to edit it (and never
+# read-write in the autonomous tier). Mask the other project's secrets.
+services:
+  dev:
+    volumes:
+      - type: bind
+        source: ../../other-project
+        target: /workspaces/other-project
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /dev/null
+        target: /workspaces/other-project/.env
+        read_only: true

@@ -1,0 +1,14 @@
+{
+  "name": "excalidraw-diagrams-build",
+  "private": true,
+  "type": "module",
+  "devDependencies": {
+    "@excalidraw/utils": "0.1.8",
+    "@resvg/resvg-wasm": "2.6.2",
+    "acorn": "8.19.2",
+    "acorn-walk": "8.3.5",
+    "esbuild": "0.28.2",
+    "jsdom": "29.1.1",
+    "subset-font": "2.10.0"
+  }
+}

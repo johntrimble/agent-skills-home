@@ -1,0 +1,40 @@
+# Variables come from .devcontainer/.env, written by host-init (VS Code runs it
+# as initializeCommand; run it yourself before a plain `docker compose`).
+services:
+  dev:
+    build:
+      context: .
+      additional_contexts:
+        workspace: ..
+      args:
+        UID: ${MY_UID:-1000}
+        GID: ${MY_GID:-1000}
+    user: "${MY_UID:-1000}:${MY_GID:-1000}"
+    init: true
+    # Instead of ipc: host. Raise it for multi-process data loading.
+    shm_size: 1gb
+    # The path follows the directory name; dev-init moves Claude history when
+    # it changes.
+    working_dir: /workspaces/${DEVBASE_PROJECT:?run .devcontainer/host-init first}
+    environment:
+      DEVBASE_WORKSPACE: /workspaces/${DEVBASE_PROJECT}
+    volumes:
+      - ..:/workspaces/${DEVBASE_PROJECT}:cached
+      - persist:/home/vscode/.persist
+      - cache:/home/vscode/.cache
+
+  # Supporting services: an image, or a Dockerfile under services/<name>/.
+  # postgres:
+  #   image: postgres:18
+  #   environment:
+  #     POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set in .devcontainer/.env}
+  #   volumes:
+  #     - postgres:/var/lib/postgresql
+
+volumes:
+  # Names are pinned so they survive renaming the project directory; a copy
+  # of the project shares them. Rename both to suit.
+  persist:
+    name: PROJECT-persist
+  cache:
+    name: PROJECT-cache

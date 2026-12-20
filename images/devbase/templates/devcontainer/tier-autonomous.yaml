@@ -1,0 +1,13 @@
+# Autonomous tier: for agents running without permission prompts. Nothing in
+# the container can gain privileges (sudo stops working). Pair it with the
+# autonomous remoteEnv block in devcontainer.json, which stops VS Code
+# passing in the host's SSH agent and git credentials. Keep secrets out of
+# this container's environment and mounts.
+services:
+  dev:
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    environment:
+      DEVBASE_TIER: autonomous

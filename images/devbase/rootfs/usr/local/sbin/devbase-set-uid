@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# Renumber the vscode user and group to the host's UID/GID, so files in bind
+# mounts keep their ownership. Run as root in a project Dockerfile.
+#
+# Usage: devbase-set-uid UID GID
+set -euo pipefail
+
+user=vscode
+uid=${1:?usage: devbase-set-uid UID GID}
+gid=${2:?usage: devbase-set-uid UID GID}
+old_uid=$(id -u "$user")
+old_gid=$(id -g "$user")
+
+if [ "$gid" != "$old_gid" ]; then
+    if getent group "$gid" > /dev/null; then
+        # The GID belongs to a system group already (e.g. macOS's staff, 20, is
+        # dialout here). Use it as-is: only the number matters on bind mounts.
+        usermod -g "$gid" "$user"
+    else
+        groupmod -g "$gid" "$user"
+    fi
+fi
+
+if [ "$uid" != "$old_uid" ]; then
+    if other=$(getent passwd "$uid" | cut -d: -f1); then
+        echo "devbase-set-uid: UID $uid is already used by '$other'" >&2
+        exit 1
+    fi
+    usermod -u "$uid" "$user"
+fi
+
+# usermod only re-owns the home directory's top level reliably; these cover
+# everything the base image gave the user.
+for dir in "/home/$user" /opt /workspaces; do
+    chown -R -h --from="$old_uid" "$uid" "$dir"
+    chown -R -h --from=":$old_gid" ":$gid" "$dir"
+done
